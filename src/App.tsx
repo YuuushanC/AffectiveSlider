@@ -754,12 +754,6 @@ export function App() {
             <div><strong>請將平板旋轉為橫向</strong><span>ROI 與 V/A 正式標註只允許橫向操作，確保影片與滑桿能同時看見。</span></div>
           </div>
         ) : null}
-        {!videoFile && recoverableDraft ? (
-          <div className="studio-notice">
-            <Check size={20} />
-            <div><strong>找到未完成的本機暫存</strong><span>請重新選取同一支影片；工具會依檔案大小與修改時間恢復，不會保存原始影片。</span></div>
-          </div>
-        ) : null}
         {draftStatus && videoFile ? <div className="draft-status">{draftStatus}</div> : null}
       </div>
 

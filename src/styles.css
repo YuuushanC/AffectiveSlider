@@ -679,6 +679,10 @@ input[type="range"]::-webkit-slider-thumb {
   padding: .75rem 1rem 0;
 }
 
+.notice-stack:empty {
+  display: none;
+}
+
 .studio-notice {
   display: flex;
   align-items: center;
