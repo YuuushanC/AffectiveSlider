@@ -764,7 +764,7 @@ export function App() {
       </div>
 
       <section className="studio-grid">
-        <div className="workspace-column">
+        <div className="workspace-column" role="region" aria-label="影片區" tabIndex={0}>
           <div
             className={`video-stage ${step === "roi" ? "is-selecting-roi" : ""}`}
             onPointerDown={startRoi}
@@ -799,7 +799,7 @@ export function App() {
           </div>
         </div>
 
-        <aside className="control-column">
+        <aside className="control-column" aria-label="操作區" tabIndex={0}>
           <Card className="control-panel">
             <CardHeader className="control-header">
               <div className="panel-kicker-row">
