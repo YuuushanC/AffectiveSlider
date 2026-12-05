@@ -30,6 +30,7 @@ import type { AnnotationSample, AuditEvent, FeatureQaReport, Mode, Rect, Session
 import { LABEL_SCALE_VERSION, PROCESSING_VERSION, SCHEMA_VERSION, TOOL_VERSION } from "./version";
 
 const FPS = RESEARCH_PROTOCOL.samplingHz;
+type AnnotationDimension = NonNullable<Mode>;
 const round2 = (value: number) => Number(value.toFixed(2));
 const formatTime = (value: number) => {
   if (!Number.isFinite(value)) return "00:00.0";
@@ -48,7 +49,8 @@ export function App() {
   const valenceRef = useRef(RESEARCH_PROTOCOL.labelNeutralValue);
   const arousalRef = useRef(RESEARCH_PROTOCOL.labelNeutralValue);
   const eventsRef = useRef<AuditEvent[]>([]);
-  const labelTrajectoryRef = useRef<Record<"valence" | "arousal", Array<{ mediaTime: number; value: number }>>>({ valence: [], arousal: [] });
+  const labelTrajectoryRef = useRef<Record<AnnotationDimension, Array<{ mediaTime: number; value: number }>>>({ valence: [], arousal: [] });
+  const annotationPositions = useRef<NonNullable<SessionDraft["annotationPositions"]>>({});
   const extractionCancelledRef = useRef(false);
   const restoreCandidateRef = useRef<SessionDraft | null>(null);
   const extractionTrackedRoiRef = useRef<Rect | null>(null);
@@ -98,13 +100,15 @@ export function App() {
   }));
 
   const canExport = valenceDone && arousalDone && samples.size > 0;
+  const currentAnnotationDone = mode === "valence" ? valenceDone : arousalDone;
+  const activeMode = currentAnnotationDone ? null : mode;
   const annotationBlocked = featureQa !== null && !featureQa.passed;
   const progress = duration ? ((currentTime - clipStart) / Math.max(0.1, clipEnd - clipStart)) * 100 : 0;
   const sortedSamples = useMemo(() => [...samples.values()].sort((a, b) => a.sampleIndex - b.sampleIndex), [samples]);
   const compatibilityIssues = useMemo(() => readCompatibilityIssues(), []);
   const browserIncompatible = compatibilityIssues.length > 0;
   const stepIndex = step === "clip" ? 0 : step === "roi" ? 1 : 2;
-  const activeLabel = mode === "valence" ? "Valence Recording" : mode === "arousal" ? "Arousal Recording" : step === "annotate" ? "Ready to Record" : step === "roi" ? "Face ROI" : "Video Trim";
+  const activeLabel = activeMode === "valence" ? "Valence Recording" : activeMode === "arousal" ? "Arousal Recording" : step === "annotate" ? "Ready to Record" : step === "roi" ? "Face ROI" : "Video Trim";
   const tabletPortrait = viewport.height > viewport.width && viewport.width <= 1200;
 
   useEffect(() => {
@@ -124,7 +128,7 @@ export function App() {
     return () => { cancelled = true; };
   }, [browserIncompatible]);
 
-  useEffect(() => { modeRef.current = mode; }, [mode]);
+  useEffect(() => { modeRef.current = activeMode; }, [activeMode]);
   useEffect(() => { valenceRef.current = valence; }, [valence]);
   useEffect(() => { arousalRef.current = arousal; }, [arousal]);
 
@@ -171,6 +175,7 @@ export function App() {
         arousalDone,
         currentTime: videoRef.current?.currentTime ?? currentTime,
         labelTrajectories: labelTrajectoryRef.current,
+        annotationPositions: annotationPositions.current,
         auditEvents: eventsRef.current,
         form: { gender, participantId, sequenceNumber, sessionId, stimulusId, trialId, stimulusEmotion, experimentalCondition },
       };
@@ -220,16 +225,21 @@ export function App() {
     if (!video) return;
     const onTime = () => {
       setCurrentTime(video.currentTime);
-      if (video.currentTime >= clipEnd && clipEnd > 0) {
-        video.pause();
-        setIsPlaying(false);
-        video.currentTime = clipEnd;
-        if (mode) finalizeLabels(mode);
-      }
+      const dimension = modeRef.current;
+      if (step !== "annotate" || !isPlaying || !dimension || clipEnd <= 0) return;
+      if (video.currentTime < clipEnd && !video.ended) return;
+      video.pause();
+      setIsPlaying(false);
+      if (video.currentTime > clipEnd) video.currentTime = clipEnd;
+      finalizeLabels(dimension);
     };
     video.addEventListener("timeupdate", onTime);
-    return () => video.removeEventListener("timeupdate", onTime);
-  }, [clipEnd, mode]);
+    video.addEventListener("ended", onTime);
+    return () => {
+      video.removeEventListener("timeupdate", onTime);
+      video.removeEventListener("ended", onTime);
+    };
+  }, [videoUrl, clipEnd, step, isPlaying]);
 
   const onUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -258,6 +268,7 @@ export function App() {
     setCurrentTime(0);
     eventsRef.current = [];
     labelTrajectoryRef.current = { valence: [], arousal: [] };
+    annotationPositions.current = {};
     extractionCancelledRef.current = true;
     restoreCandidateRef.current = recoverableDraft?.videoFingerprint === fingerprintVideo(file) ? recoverableDraft : null;
     setExportSuccess("");
@@ -279,12 +290,12 @@ export function App() {
       setSamples(new Map(draft.samples.map((sample) => [sample.sampleIndex, sample])));
       setFeatureQa(draft.samples.length ? buildFeatureQaReport(draft.samples) : null);
       setMode(draft.mode);
-      modeRef.current = draft.mode;
       setValence(draft.valence);
       setArousal(draft.arousal);
       setValenceDone(draft.valenceDone);
       setArousalDone(draft.arousalDone);
       labelTrajectoryRef.current = draft.labelTrajectories;
+      annotationPositions.current = draft.annotationPositions ?? {};
       eventsRef.current = draft.auditEvents;
       setGender(draft.form.gender);
       setParticipantId(draft.form.participantId);
@@ -414,6 +425,7 @@ export function App() {
     setMode(null);
     modeRef.current = null;
     labelTrajectoryRef.current = { valence: [], arousal: [] };
+    annotationPositions.current = {};
     try {
       // A new detector guarantees that VIDEO tracking state never crosses videos or seeks.
       landmarkerRef.current?.close();
@@ -496,11 +508,16 @@ export function App() {
 
   const playClip = () => {
     const video = videoRef.current;
-    if (!video || !videoUrl) return;
-    if (video.currentTime < clipStart || video.currentTime >= clipEnd) video.currentTime = clipStart;
+    if (!video || !activeMode || annotationBlocked) return;
+    if (video.ended || video.currentTime < clipStart || video.currentTime >= clipEnd) video.currentTime = clipStart;
+    setAnnotationError("");
     logEvent("play", video.currentTime);
-    video.play();
     setIsPlaying(true);
+    void video.play().catch((error) => {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      setIsPlaying(false);
+      setAnnotationError("無法播放影片，請再按一次「播放」。");
+    });
   };
 
   const reviewFeatureSegment = (time: number) => {
@@ -517,39 +534,53 @@ export function App() {
     setIsPlaying(false);
   };
 
-  const selectMode = (nextMode: "valence" | "arousal") => {
-    if (annotationBlocked) {
-      setAnnotationError("特徵 QA 未通過，請先修改剪輯範圍或重新框選臉部後再提取。");
-      return;
-    }
+  const selectMode = (nextMode: AnnotationDimension) => {
+    const video = videoRef.current;
+    if (!video || annotationBlocked || mode === nextMode) return;
     pause();
+    if (activeMode) annotationPositions.current[activeMode] = video.currentTime;
     setAnnotationError("");
     setMode(nextMode);
-    modeRef.current = nextMode;
-    labelTrajectoryRef.current[nextMode] = [{
-      mediaTime: clipStart,
-      value: nextMode === "valence" ? valenceRef.current : arousalRef.current,
-    }];
-    setSamples((previous) => new Map([...previous].map(([index, sample]) => [index, {
-      ...sample,
-      valenceRaw: nextMode === "valence" ? null : sample.valenceRaw,
-      arousalRaw: nextMode === "arousal" ? null : sample.arousalRaw,
-    }])));
-    if (nextMode === "valence") setValenceDone(false);
-    else setArousalDone(false);
-    const video = videoRef.current;
-    if (video) { video.currentTime = clipStart; logEvent("seek", clipStart, `開始 ${nextMode}`); }
+    const done = nextMode === "valence" ? valenceDone : arousalDone;
+    modeRef.current = done ? null : nextMode;
+    const trajectory = labelTrajectoryRef.current[nextMode];
+    if (!done && trajectory.length === 0) {
+      trajectory.push({ mediaTime: clipStart, value: nextMode === "valence" ? valenceRef.current : arousalRef.current });
+    }
+    const end = Math.min(clipEnd, video.duration);
+    const resumeAt = annotationPositions.current[nextMode] ?? trajectory.at(-1)?.mediaTime ?? clipStart;
+    const target = done ? end : Math.max(clipStart, Math.min(resumeAt, end - 0.01));
+    video.currentTime = target;
+    setCurrentTime(target);
+    logEvent("seek", target, `切換標註分頁 ${nextMode}`);
   };
 
-  const finishMode = () => {
+  const resetCurrentAnnotation = () => {
     const video = videoRef.current;
-    if (!mode || !video) return;
-    if (video.currentTime < clipEnd - 0.05) {
-      setAnnotationError("必須完整播放至片段結尾，才能完成這個維度的標註。");
-      return;
-    }
+    if (!video || !mode || annotationBlocked) return;
     pause();
-    finalizeLabels(mode);
+    const neutral = RESEARCH_PROTOCOL.labelNeutralValue;
+    labelTrajectoryRef.current[mode] = [{ mediaTime: clipStart, value: neutral }];
+    annotationPositions.current[mode] = clipStart;
+    setSamples((previous) => new Map([...previous].map(([index, sample]) => [index, {
+      ...sample,
+      valenceRaw: mode === "valence" ? null : sample.valenceRaw,
+      arousalRaw: mode === "arousal" ? null : sample.arousalRaw,
+    }])));
+    if (mode === "valence") {
+      valenceRef.current = neutral;
+      setValence(neutral);
+      setValenceDone(false);
+    } else {
+      arousalRef.current = neutral;
+      setArousal(neutral);
+      setArousalDone(false);
+    }
+    modeRef.current = mode;
+    video.currentTime = clipStart;
+    setCurrentTime(clipStart);
+    setAnnotationError("");
+    logEvent("seek", clipStart, `重標 ${mode}`);
   };
 
   const recordLabel = (dimension: "valence" | "arousal", value: number) => {
@@ -583,7 +614,6 @@ export function App() {
     });
     if (dimension === "valence") setValenceDone(true);
     else setArousalDone(true);
-    setMode(null);
     modeRef.current = null;
     setAnnotationError("");
   };
@@ -671,6 +701,7 @@ export function App() {
     setStimulusEmotion("");
     eventsRef.current = [];
     labelTrajectoryRef.current = { valence: [], arousal: [] };
+    annotationPositions.current = {};
     extractionCancelledRef.current = true;
     setExtractionProgress(0);
     setExtractionError("");
@@ -806,7 +837,7 @@ export function App() {
                 {step === "clip" ? "影片剪輯" : step === "roi" ? "臉部位置標註" : mode === "arousal" ? "喚醒度標註" : "愉悅度標註"}
               </CardTitle>
               <p className="panel-description">
-                {step === "clip" ? "先設定影片起訖點，畫面遮罩會標示捨棄片段。" : step === "roi" ? "框住完整臉部並在四周保留空間；工具會自動擴大搜尋並在失去追蹤後重新鎖定。" : annotationBlocked ? "特徵 QA 未通過；V/A 已暫時鎖定，請先檢查問題片段。" : "分兩階段錄製愉悅度與喚醒度；綠色實線框顯示每個 10 Hz 樣本的實際偵測位置。"}
+                {step === "clip" ? "先設定影片起訖點，畫面遮罩會標示捨棄片段。" : step === "roi" ? "框住完整臉部並在四周保留空間；工具會自動擴大搜尋並在失去追蹤後重新鎖定。" : annotationBlocked ? "特徵 QA 未通過；V/A 已暫時鎖定，請先檢查問題片段。" : "愉悅度與喚醒度各播放一次，播到片段結尾會自動完成。綠框顯示臉部追蹤位置。"}
               </p>
             </CardHeader>
             <CardContent className="control-content">
@@ -867,19 +898,22 @@ export function App() {
                     </Button>
                   </div>
 
-                  <AffectiveControl label="愉悅度 Valence" low="UNPLEASANT" high="PLEASANT" value={valence} disabled={annotationBlocked || mode !== "valence"} onChange={(next) => { valenceRef.current = next; setValence(next); recordLabel("valence", next); }} />
-                  <AffectiveControl label="喚醒度 Arousal" low="CALM" high="EXCITED" value={arousal} disabled={annotationBlocked || mode !== "arousal"} onChange={(next) => { arousalRef.current = next; setArousal(next); recordLabel("arousal", next); }} />
+                  <AffectiveControl label="愉悅度 Valence" low="UNPLEASANT" high="PLEASANT" value={valence} disabled={annotationBlocked || activeMode !== "valence"} onChange={(next) => { valenceRef.current = next; setValence(next); recordLabel("valence", next); }} />
+                  <AffectiveControl label="喚醒度 Arousal" low="CALM" high="EXCITED" value={arousal} disabled={annotationBlocked || activeMode !== "arousal"} onChange={(next) => { arousalRef.current = next; setArousal(next); recordLabel("arousal", next); }} />
 
-                  <div className="three-actions">
-                    <Button variant="secondary" onClick={isPlaying ? pause : playClip} disabled={!mode || tabletPortrait}>
+                  <div className="two-actions">
+                    <Button variant="secondary" onClick={isPlaying ? pause : playClip} disabled={!activeMode || annotationBlocked || tabletPortrait}>
                       {isPlaying ? <Pause size={18} /> : <Play size={18} />} {isPlaying ? "暫停" : "播放"}
                     </Button>
-                    <Button variant="outline" onClick={finishMode} disabled={!mode}>
-                      <Check size={18} /> 完成
-                    </Button>
-                    <Button variant="outline" onClick={() => { pause(); setStep("roi"); setRoi(null); setFeatureQa(null); }}>
-                      <RotateCcw size={18} /> 重標
-                    </Button>
+                    {annotationBlocked ? (
+                      <Button variant="outline" onClick={() => { pause(); setStep("roi"); setRoi(null); setFeatureQa(null); }}>
+                        <SquareDashedMousePointer size={18} /> 重新框選臉部
+                      </Button>
+                    ) : (
+                      <Button variant="outline" onClick={resetCurrentAnnotation} disabled={!mode}>
+                        <RotateCcw size={18} /> 重標
+                      </Button>
+                    )}
                   </div>
                   {annotationError ? <p className="dialog-error">{annotationError}</p> : null}
 

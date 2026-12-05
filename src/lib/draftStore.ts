@@ -27,6 +27,7 @@ export interface SessionDraft {
   arousalDone: boolean;
   currentTime: number;
   labelTrajectories: Record<"valence" | "arousal", Array<{ mediaTime: number; value: number }>>;
+  annotationPositions?: Partial<Record<NonNullable<Mode>, number>>;
   auditEvents: AuditEvent[];
   form: {
     gender: string;
@@ -141,6 +142,7 @@ export function normalizeDraft(draft: StoredDraft): SessionDraft {
       arousalDone: false,
       currentTime: draft.clipStart,
       labelTrajectories: { valence: [], arousal: [] },
+      annotationPositions: {},
       auditEvents: [
         ...draft.auditEvents,
         {
@@ -167,6 +169,7 @@ export function normalizeDraft(draft: StoredDraft): SessionDraft {
     arousalDone: false,
     currentTime: draft.clipStart,
     labelTrajectories: { valence: [], arousal: [] },
+    annotationPositions: {},
     auditEvents: [
       ...draft.auditEvents,
       {

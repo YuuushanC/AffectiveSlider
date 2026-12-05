@@ -596,12 +596,6 @@ input[type="range"]::-webkit-slider-thumb {
   gap: .75rem;
 }
 
-.three-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: .65rem;
-}
-
 .affective-control {
   display: grid;
   gap: .75rem;
@@ -995,7 +989,6 @@ input[type="range"]::-webkit-slider-thumb {
     min-height: min(56vh, 480px);
   }
 
-  .three-actions,
   .two-actions,
   .mode-tabs,
   .completion-grid,
