@@ -1040,8 +1040,13 @@ input[type="range"]::-webkit-slider-thumb {
     overflow-y: auto;
     overflow-x: hidden;
     overscroll-behavior-y: contain;
-    scrollbar-gutter: stable;
+    scrollbar-width: none;
     padding: 3px 6px 1rem 3px;
+  }
+
+  .workspace-column::-webkit-scrollbar,
+  .control-column::-webkit-scrollbar {
+    display: none;
   }
 
   .workspace-column:focus-visible,
